@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use trunk_recorder_plugin::{
     AudioChunk, CallInfo, ConcludedCall, Contribution, Endpoint, EndpointState, Host, Manifest, Metrics, NoConfig, Outcome, Plugin, Setup, State,
-    TonePatternEvent, topic,
+    TonePatternEvent, Topic,
 };
 
 use token::TokenMaker;
@@ -504,7 +504,7 @@ impl Plugin for ZelloStreaming {
     fn manifest() -> Manifest {
         Manifest {
             name: "Zello Streaming".into(),
-            subscribe: vec![topic::CALL_START.into(), topic::AUDIO.into(), topic::CALL_END.into(), topic::CALL_CONCLUDED.into(), topic::TONE_PATTERN.into()],
+            subscribe: vec![Topic::CallStart, Topic::Audio, Topic::CallEnd, Topic::CallConcluded, Topic::TonePattern],
             // A button on each of a system's signals in Setup: adds a page alert for it.
             contribute: vec![Contribution {
                 on: "signal".into(),
@@ -776,7 +776,7 @@ fn reporter(i: usize, host: &Host, board: &Arc<Mutex<Board>>) -> zello::Report {
                         e.last_error = Some((unix_now(), why.clone()));
                         h.warn(format!("{}: a transmission wasn't sent: {why}", e.name));
                     }
-                    Outcome::Skipped => {}
+                    Outcome::Skipped | Outcome::Declined => {}
                 }
                 let p = b.pending.entry((i, call)).or_default();
                 p.result = Some((outcome, why, took));
