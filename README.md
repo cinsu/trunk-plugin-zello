@@ -29,6 +29,8 @@ off by a lost connection is sent again, from its start, once reconnected (once; 
 
 ## Installing
 
+Needs Trunk Recorder Pro 0.6.0 or later. For Pro 0.5.3 or earlier, use version 0.2.0.
+
 In Trunk Recorder Pro, open **Plugins**, find **Zello Streaming** in the store and install it. Then fill in its
 settings and turn it on. Updates show there as **Update available**; settings carry over.
 
