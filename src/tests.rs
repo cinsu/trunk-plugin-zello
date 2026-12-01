@@ -1053,7 +1053,7 @@ fn streams_saved_before_the_switch_are_on() {
 #[test]
 fn the_stream_list_is_collapsed_with_a_switch() {
     let m = serde_json::to_value(trunk_recorder_plugin::describe::<ZelloStreaming>()).unwrap();
-    assert_eq!(m["version"], "0.2.0");
+    assert_eq!(m["version"], "0.3.0");
     let item = &m["config"]["properties"]["streams"]["items"];
     assert_eq!(item["x-title"], "name");
     assert_eq!(item["x-summary"], json!(["{channel|no channel yet}", "talkgroup {talkgroup|all}", "{system|every system}"]));
