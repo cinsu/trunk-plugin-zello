@@ -44,8 +44,9 @@ jobs:
           # Linux against glibc 2.28, so it runs on any distribution since ~2019 (as the recorder does).
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest }
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-latest }
-          # One binary for Apple silicon and Intel.
-          - { target: universal-apple-darwin, os: macos-15 }
+          # One binary for Apple silicon and Intel, built on an Intel Mac (macos-15-intel):
+          # GitHub's Apple-silicon Macs are often too busy to take the job.
+          - { target: universal-apple-darwin, os: macos-15-intel }
           - { target: x86_64-pc-windows-msvc, os: windows-latest }
     runs-on: ${{ matrix.os }}
     env:
