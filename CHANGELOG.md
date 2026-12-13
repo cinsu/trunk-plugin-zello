@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.1]
+
+- Built on the plugin SDK 0.23, the one Trunk Recorder Pro 0.7.0 ships with (thanks @robotastic, #17).
+  It still runs on Pro 0.6.0 and later: the plugin API is unchanged.
+- Nothing else changes: streams, page alerts and settings work as in 0.3.0.
+
 ## [0.3.0]
 
 **Requires Trunk Recorder Pro 0.6.0 or later.** Pro 0.6.0 changed what goes between the recorder and its

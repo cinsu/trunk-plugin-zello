@@ -8,7 +8,7 @@ use std::io::{BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
-use trunk_recorder_plugin::{AudioChunk, HostMessage, TonePattern, TonePatternEvent, testing};
+use trunk_recorder_plugin::{AudioChunk, HostMessage, PatternKind, TonePattern, TonePatternEvent, testing};
 
 const PASSWORD: &str = "pw-very-secret";
 
@@ -667,7 +667,7 @@ fn with_alerts(server: &str, alerts: Value) -> Value {
 
 fn page(talkgroup: u32, signals: &[&str]) -> HostMessage {
     let pattern = TonePattern {
-        pattern: "two_tone".into(),
+        pattern: PatternKind::TwoTone,
         tones: vec![849.6, 1292.9],
         text: "two-tone 849.63 → 1292.85 Hz".into(),
         signals: signals.iter().map(|s| s.to_string()).collect(),
@@ -1053,7 +1053,7 @@ fn streams_saved_before_the_switch_are_on() {
 #[test]
 fn the_stream_list_is_collapsed_with_a_switch() {
     let m = serde_json::to_value(trunk_recorder_plugin::describe::<ZelloStreaming>()).unwrap();
-    assert_eq!(m["version"], "0.3.0");
+    assert_eq!(m["version"], env!("CARGO_PKG_VERSION"));
     let item = &m["config"]["properties"]["streams"]["items"];
     assert_eq!(item["x-title"], "name");
     assert_eq!(item["x-summary"], json!(["{channel|no channel yet}", "talkgroup {talkgroup|all}", "{system|every system}"]));
