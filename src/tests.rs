@@ -386,6 +386,12 @@ fn results(said: &[Value]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Each `call.result`: its path, outcome and message.
+fn reports(said: &[Value]) -> Vec<(String, String, String)> {
+    let s = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    said.iter().filter(|m| m["type"] == "call.result").map(|m| (s(&m["path"]), s(&m["outcome"]), s(&m["message"]))).collect()
+}
+
 #[test]
 fn zello_work_connects_and_counts_transmissions() {
     let zello = FakeZello::start(|l| (welcome(l), false));
@@ -580,10 +586,73 @@ fn only_its_own_talkgroup_and_nothing_encrypted() {
     let mut enc = call_numbered(11, 101);
     enc.encrypted = true;
     p.send(HostMessage::CallStart(enc));
+    let HostMessage::CallConcluded(mut c) = concluded(11, 101) else { unreachable!() };
+    c.call.encrypted = true;
+    p.send(HostMessage::CallConcluded(c));
     std::thread::sleep(Duration::from_millis(600));
     let (said, _) = p.stop();
     assert!(zello.commands("start_stream").is_empty());
-    assert!(results(&said).is_empty());
+    // The recorder keeps a call's files until each plugin it gave the call to reports on it.
+    assert_eq!(
+        reports(&said),
+        vec![
+            ("sys1/2026/11/4/102-10".to_string(), "skipped".to_string(), "no stream for sys1 talkgroup 102".to_string()),
+            ("sys1/2026/11/4/101-11".to_string(), "skipped".to_string(), "encrypted".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn a_recording_without_live_audio_is_reported_skipped() {
+    let zello = FakeZello::start(|l| (welcome(l), false));
+    let p = Running::start(work(&zello.url));
+    p.status_saying("connected", 10);
+    p.send(concluded(14, 101)); // its start and audio never came (heard while the plugin restarted)
+    let (said, _) = p.stop();
+    assert_eq!(reports(&said), vec![("sys1/2026/11/4/101-14".to_string(), "skipped".to_string(), "no live audio of it reached the plugin".to_string())]);
+}
+
+#[test]
+fn a_call_on_two_streams_is_reported_once() {
+    let zello = FakeZello::start(|l| (welcome(l), false));
+    let mut v = work(&zello.url);
+    let mut b = stream(Some(101));
+    (b["name"], b["username"]) = (json!("Second"), json!("stream-second"));
+    v["streams"] = json!([stream(Some(101)), b]);
+    let p = Running::start(v);
+    p.status_saying("Second → Test Channel: connected", 15);
+    transmission(&p, 15, 101, 0.3);
+    p.status_saying("Test → Test Channel: connected, 3 online · 1 heard · 1 sent; Second → Test Channel: connected, 3 online · 1 heard · 1 sent", 10);
+    let (said, _) = p.stop();
+    assert_eq!(zello.commands("stop_stream").len(), 2, "sent on both");
+    assert_eq!(reports(&said), vec![("sys1/2026/11/4/101-15".to_string(), "ok".to_string(), String::new())]);
+}
+
+#[test]
+fn a_call_still_waiting_when_the_recorder_stops_is_reported_failed() {
+    // A port nothing listens on: the transmission waits for Zello to connect.
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut v = work(&format!("ws://127.0.0.1:{port}/ws"));
+    v["streams"][0]["maxWaitS"] = json!(60);
+    let p = Running::start(v);
+    p.status_saying("trying again", 10);
+    transmission(&p, 16, 101, 0.3);
+    let (said, _) = p.stop();
+    assert_eq!(reports(&said), vec![("sys1/2026/11/4/101-16".to_string(), "failed".to_string(), "the plugin stopped before it was sent".to_string())]);
+}
+
+#[test]
+fn one_report_from_several_streams() {
+    let ms = Duration::from_millis;
+    let d = |name: &str, outcome, why: &str, took| (name.to_string(), outcome, why.to_string(), took);
+    assert_eq!(combine(&[d("A", Outcome::Ok, "", ms(900))]), (Outcome::Ok, String::new(), ms(900)));
+    assert_eq!(combine(&[d("A", Outcome::Failed, "busy", ms(0))]), (Outcome::Failed, "busy".into(), ms(0)));
+    let both = [d("A", Outcome::Ok, "", ms(900)), d("B", Outcome::Failed, "busy", ms(0)), d("C", Outcome::Skipped, "no audio", ms(0))];
+    assert_eq!(combine(&both), (Outcome::Failed, "B: busy".into(), ms(900)));
+    let sent = [d("A", Outcome::Ok, "", ms(900)), d("B", Outcome::Skipped, "no audio", ms(0))];
+    assert_eq!(combine(&sent), (Outcome::Ok, String::new(), ms(900)));
+    let none = [d("A", Outcome::Skipped, "no audio", ms(0)), d("B", Outcome::Skipped, "no audio", ms(0))];
+    assert_eq!(combine(&none), (Outcome::Skipped, "A: no audio; B: no audio".into(), ms(0)));
 }
 
 #[test]

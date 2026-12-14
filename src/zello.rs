@@ -157,8 +157,9 @@ impl Link {
         Link { stop, tx, thread: Some(thread) }
     }
 
-    pub fn send(&self, cmd: Cmd) {
-        let _ = self.tx.send(cmd);
+    /// False when its thread has ended, so it will never act on `cmd` (or say how it went).
+    pub fn send(&self, cmd: Cmd) -> bool {
+        self.tx.send(cmd).is_ok()
     }
 
     /// Asks it to log off and stop; see [`Link::finished`].

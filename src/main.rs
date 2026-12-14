@@ -320,8 +320,8 @@ struct Board {
     shown: String,
     /// How many streams are switched off, for the status line.
     off: usize,
-    /// Calls sent (or not), waiting to be matched with their recording to report them.
-    pending: HashMap<(usize, u32), Pending>,
+    /// Calls sent (or not), by call, waiting to be matched with their recording to report them.
+    pending: HashMap<u32, Pending>,
 }
 
 struct Entry {
@@ -341,11 +341,39 @@ struct Entry {
     last_error: Option<(f64, String)>,
 }
 
-#[derive(Default)]
+/// A call on its streams, from its start until it's reported.
 struct Pending {
-    since: Option<Instant>,
+    /// Its recording, once the recorder has concluded it.
     path: Option<String>,
-    result: Option<(Outcome, String, Duration)>,
+    /// Streams still sending it.
+    waiting: Vec<usize>,
+    /// How it went on each stream that's done with it: the stream, the outcome, why, and how long it took.
+    done: Vec<(usize, Outcome, String, Duration)>,
+    /// When it started, or a stream last finished with it.
+    touched: Instant,
+}
+
+/// A call that never got a recording is forgotten this long after its streams are done with it.
+const UNRECORDED_KEPT: Duration = Duration::from_secs(600);
+
+/// One report for a call, from how it went on each stream (by name): failed if it
+/// failed on any, sent if it was sent on any other, skipped otherwise. With more
+/// than one stream, each reason says which stream it's for.
+fn combine(done: &[(String, Outcome, String, Duration)]) -> (Outcome, String, Duration) {
+    let outcome = if done.iter().any(|d| d.1 == Outcome::Failed) {
+        Outcome::Failed
+    } else if done.iter().any(|d| d.1 == Outcome::Ok) {
+        Outcome::Ok
+    } else {
+        Outcome::Skipped
+    };
+    let why: Vec<String> = done
+        .iter()
+        .filter(|d| d.1 == outcome && !d.2.is_empty())
+        .map(|(name, _, why, _)| if done.len() > 1 { format!("{name}: {why}") } else { why.clone() })
+        .collect();
+    let why = if done.is_empty() { "no live audio of it reached the plugin".to_string() } else { why.join("; ") };
+    (outcome, why, done.iter().map(|d| d.3).max().unwrap_or_default())
 }
 
 fn unix_now() -> f64 {
@@ -424,16 +452,22 @@ impl Board {
         host.metrics(&m);
     }
 
-    /// Reports a call once both its result and its recording are known.
-    fn settle(&mut self, host: &Host, key: (usize, u32)) {
-        let ready = self.pending.get(&key).is_some_and(|p| p.path.is_some() && p.result.is_some());
+    /// Reports a call once its recording is known and every stream is done with it.
+    fn settle(&mut self, host: &Host, call: u32) {
+        let ready = self.pending.get(&call).is_some_and(|p| p.path.is_some() && p.waiting.is_empty());
         if ready {
-            let p = self.pending.remove(&key).expect("checked");
-            let (outcome, why, took) = p.result.expect("checked");
-            host.call_result_took(p.path.as_deref().expect("checked"), outcome, why, "", took);
+            let p = self.pending.remove(&call).expect("checked");
+            self.report(host, p);
         }
-        // Calls that were never recorded have nothing to report against.
-        self.pending.retain(|_, p| p.since.is_none_or(|t| t.elapsed() < Duration::from_secs(600)));
+        // Calls that were never recorded (or another site's copy was kept) have nothing to report against.
+        self.pending.retain(|_, p| p.path.is_some() || !p.waiting.is_empty() || p.touched.elapsed() < UNRECORDED_KEPT);
+    }
+
+    /// The call's one `call.result`: it has a recording.
+    fn report(&self, host: &Host, p: Pending) {
+        let done: Vec<_> = p.done.into_iter().map(|(s, outcome, why, took)| (self.streams[s].name.clone(), outcome, why, took)).collect();
+        let (outcome, why, took) = combine(&done);
+        host.call_result_took(p.path.as_deref().expect("recorded"), outcome, why, "", took);
     }
 }
 
@@ -489,9 +523,15 @@ impl ZelloStreaming {
     /// A call starts on these streams.
     fn begin(&mut self, call: u32, talkgroup: u32, streams: Vec<usize>) {
         let mut b = self.board.lock().unwrap();
+        let p = b.pending.entry(call).or_insert_with(|| Pending { path: None, waiting: Vec::new(), done: Vec::new(), touched: Instant::now() });
+        p.touched = Instant::now();
         for &s in &streams {
-            self.links[s].send(Cmd::Start { call, talkgroup });
-            b.pending.insert((s, call), Pending { since: Some(Instant::now()), ..Default::default() });
+            if !self.links[s].send(Cmd::Start { call, talkgroup }) {
+                // Its connection's thread has ended: it will never say how this went.
+                p.done.push((s, Outcome::Failed, "the stream's connection had stopped".into(), Duration::ZERO));
+            } else if !p.waiting.contains(&s) {
+                p.waiting.push(s);
+            }
         }
         self.calls.insert(call, streams);
     }
@@ -714,14 +754,25 @@ impl Plugin for ZelloStreaming {
         }
     }
 
+    /// Every recording gets one `call.result`: a call that went to streams once
+    /// they're all done with it, and any other call here, as skipped.
     fn call_concluded(&mut self, call: ConcludedCall) {
-        let Ok(id) = u32::try_from(call.call.call_num) else { return };
         let mut b = self.board.lock().unwrap();
-        let keys: Vec<(usize, u32)> = b.pending.keys().filter(|k| k.1 == id).copied().collect();
-        for key in keys {
-            b.pending.get_mut(&key).expect("listed").path = Some(call.path.clone());
-            b.settle(&self.host, key);
+        let streamed = u32::try_from(call.call.call_num).ok().filter(|id| b.pending.get(id).is_some_and(|p| p.path.is_none()));
+        if let Some(id) = streamed {
+            b.pending.get_mut(&id).expect("checked").path = Some(call.path);
+            b.settle(&self.host, id);
+            return;
         }
+        let c = &call.call;
+        let why = if c.encrypted {
+            "encrypted".to_string()
+        } else if self.streams_for(&c.short_name, c.talkgroup).is_empty() {
+            format!("no stream for {} talkgroup {}", c.short_name, c.talkgroup)
+        } else {
+            "no live audio of it reached the plugin".to_string()
+        };
+        self.host.call_result(&call.path, Outcome::Skipped, why, "");
     }
 
     fn shutdown(&mut self, grace: Duration) {
@@ -731,6 +782,16 @@ impl Plugin for ZelloStreaming {
         let end = Instant::now() + grace.saturating_sub(Duration::from_secs(1));
         while Instant::now() < end && !self.links.iter().all(Link::finished) {
             std::thread::sleep(Duration::from_millis(50));
+        }
+        // Recorded calls still waiting for their turn (or for Zello) won't be sent now.
+        let mut b = self.board.lock().unwrap();
+        let left: Vec<u32> = b.pending.iter().filter(|(_, p)| p.path.is_some()).map(|(&call, _)| call).collect();
+        for call in left {
+            let mut p = b.pending.remove(&call).expect("listed");
+            for s in std::mem::take(&mut p.waiting) {
+                p.done.push((s, Outcome::Failed, "the plugin stopped before it was sent".into(), Duration::ZERO));
+            }
+            b.report(&self.host, p);
         }
     }
 }
@@ -778,9 +839,13 @@ fn reporter(i: usize, host: &Host, board: &Arc<Mutex<Board>>) -> zello::Report {
                     }
                     Outcome::Skipped | Outcome::Declined => {}
                 }
-                let p = b.pending.entry((i, call)).or_default();
-                p.result = Some((outcome, why, took));
-                b.settle(&h, (i, call));
+                // None: it was reported already (stopping the plugin didn't wait for this).
+                if let Some(p) = b.pending.get_mut(&call) {
+                    p.waiting.retain(|&s| s != i);
+                    p.done.push((i, outcome, why, took));
+                    p.touched = Instant::now();
+                }
+                b.settle(&h, call);
             }
         }
         b.publish(&h);
