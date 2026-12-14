@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.2]
+
+- Every recorded call gets one result from this plugin (thanks @aaron42net, #19). Before, calls it
+  didn't stream (encrypted, or on a talkgroup with no stream) got none, so the recorder held their
+  files for an hour each, in RAM when the RAM spool is on. They're now reported as skipped, with why.
+- A call sent to two streams is reported once, not twice: failed if it failed on either, else sent.
+- Calls still waiting to be sent when the recorder stops are reported as failed.
+
 ## [0.3.1]
 
 - Built on the plugin SDK 0.23, the one Trunk Recorder Pro 0.7.0 ships with (thanks @robotastic, #17).
